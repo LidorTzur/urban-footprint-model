@@ -131,14 +131,18 @@ AllButOneScenariosTable{4,:} = CalcChangeVector(MilesTonesTable{4,:}, Years, S(4
 % AllButOneScenariosTable{5,:} = CalcChangeVector(MilesTonesTable{5,:}, Years, RelativeReduction, 'Growth', false); % Preventing Food Loss
 
 
-%% Food Loss
-% 1. Calculate the remaining loss percentage (e.g., 0.1733)
+%% Food Loss  (fixed 15.12.26)
+% Only the LOST part of the food supply shrinks; what people eat stays the same.
+% Food needed relative to today = (1 - loss today) / (1 - loss in the scenario),
+% as in the thesis appendix (Food Vector = 1/(1-x)).
+% Example (Advanced): loss 1/3 -> 1/3 - 0.165 = 0.168  =>  0.667/0.832 = 0.80 (20% less food)
+% Previous version used (loss in scenario)/(loss today) = 0.50, which halved ALL food.
+% 1. Remaining loss share in the scenario
 TargetLossPercentage = current_food_lost_global - S(5);
-% 2. Calculate the target reduction factor (e.g., 0.52)
-TargetFactor = TargetLossPercentage / current_food_lost_global;
-% 3. Critical step: Calculate the "S" value expected by the function
-% Since the function uses (1 - S), we pass (1 - TargetFactor)
-S_for_function = 1 - TargetFactor; 
+% 2. Food needed relative to today
+TargetFactor = (1 - current_food_lost_global) / (1 - TargetLossPercentage);
+% 3. The function uses (1 - S), so we pass (1 - TargetFactor)
+S_for_function = 1 - TargetFactor;
 % 4. Call the function
 AllButOneScenariosTable{5,:} = CalcChangeVector(MilesTonesTable{5,:}, Years, S_for_function, 'Growth', false);
 

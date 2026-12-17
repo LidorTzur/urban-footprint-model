@@ -493,7 +493,8 @@ for i = 1:Years
     Data1.Materials_DataBase.WasteAndRecyclingCell{i} = CurrentWasteTable;
     
     % F. Solid Waste Emissions (Scenario 3)
-    EmissionsByYears{11,i} = CalcMaterialEmissions(Data, CurrentWasteTable);
+    % (fixed 15.12.26) pass the incinerated amount so it still counts as produced material
+    EmissionsByYears{11,i} = CalcMaterialEmissions(Data, CurrentWasteTable, BurialBeforeBurning - NewBurialAfterBurning);
 end
 
 
@@ -601,7 +602,11 @@ end
 % Calculate the addition of new installed capacity needed each year compared to the previous year.
 DeltaKW_Mat = zeros(7, Years);
 DeltaKW_Mat(:,1) = KWForElectricity_Mat(1:7, 1); 
-% DeltaKW_Mat(:, 2:end) = max(0, diff(KWForElectricity_Mat(1:7, :), 1, 2)); % Optional: calculate growth only
+% (fixed 15.12.26) Add the capacity added each year, as in Cordova's national model.
+% Previously this line was commented out, so after 2019 the added capacity was 0 and the
+% PV land stayed at its 2019 level. Negative values are kept (as in Cordova):
+% PV land shrinks if less PV is needed; for coal and gas, CalcAreaForElectricity adds no area when the change is <= 0.
+DeltaKW_Mat(:, 2:end) = diff(KWForElectricity_Mat(1:7, :), 1, 2);
 
 % 4. Land Use and Resource Integration Loop
 % A unified loop to calculate total land footprint for energy, food, and urban development.
@@ -662,7 +667,8 @@ for i = 1:Years
             areaLimitReached = true; 
             msg = sprintf('Exceeded max allowed Area in year %d. (Current: %.2f / Max: %.2f km²)', ...
                            i+BaseYear-1, ProjectedTotal, AreaLimit);
-            warndlg(msg, '⚠️ Ecological Capacity Reached');
+            % warndlg(msg, '⚠️ Ecological Capacity Reached'); % popup disabled 15.12.26
+            fprintf('%s\n', msg); % message printed to the Command Window instead
         end
     end
 end

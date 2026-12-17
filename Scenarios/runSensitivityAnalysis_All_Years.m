@@ -1,4 +1,11 @@
 function SR = runSensitivityAnalysis_All_Years(DataBase, ScenariosAndValues, Years, varargin)
+    % ניתוח רגישות סביב התרחיש המתקדם (עדכון 12/2026):
+    % 1. נקודת הייחוס זהה להרצת התרחיש המתקדם: FullScenario במצב 1 ועם המים מהמזון של מצב קיים,
+    %    כך שחישובי המזון, הפחתת המים המותפלים והחשמל במקום גז מתבצעים גם כאן.
+    % 2. השינוי במנוף הוא יחסי: הערך המקורי כפול 1.1 (ולא הוספה של 0.1).
+    %    מנוף שערכו עד 1 ושהגדלה תעביר אותו את 1 (למשל רכב חשמלי = 1) נבדק בירידה של 10%.
+    % 3. השינוי היחסי שבוצע בפועל נשמר ב-SR.RelChangePct ומשמש לנרמול בגרפים.
+
     %% 1. Input Parsing
     p = inputParser;
     addRequired(p, 'DataBase');
@@ -7,11 +14,12 @@ function SR = runSensitivityAnalysis_All_Years(DataBase, ScenariosAndValues, Yea
     addParameter(p, 'RelevantScenarios', [1, 2, 4]);
     addParameter(p, 'Deviation', 0.1); 
     addParameter(p, 'BaseColumn', 9);  
+    addParameter(p, 'BAUColumn', 4);   % עמודת מצב קיים (BAU) בטבלת התרחישים
     addParameter(p, 'EnergyIdx', [6, 7]); 
     addParameter(p, 'ExistingSR', struct());
     parse(p, DataBase, ScenariosAndValues, Years, varargin{:});
     res = p.Results;
-    RelScenIndices = res.RelevantScenarios;
+    RelScenIndices = unique(res.RelevantScenarios, 'stable'); % מניעת הרצה כפולה של אותו מנוף
     RowNames = ScenariosAndValues.Properties.RowNames;
     RelNames = RowNames(RelScenIndices);
     Dev = res.Deviation;
@@ -33,37 +41,63 @@ function SR = runSensitivityAnalysis_All_Years(DataBase, ScenariosAndValues, Yea
         end
         SR.DeltaTables = cell(2, height(ScenariosAndValues));
     end
+    if ~isfield(SR, 'OrigParamValue') || ~isa(SR.OrigParamValue, 'containers.Map')
+        SR.OrigParamValue = containers.Map();
+    end
+    % מאתחלים מחדש בכל הרצה כדי שלא יישארו ערכים מהרצות ישנות
+    SR.RelChangePct = containers.Map();
     
     E1_orig = ScenariosAndValues{res.EnergyIdx(1), Col};
     E2_orig = ScenariosAndValues{res.EnergyIdx(2), Col};
+
+    %% 2.1 BAU run (once) - the water from food of the BAU, exactly as in runningSteps (orderIndex = 1)
+    FT_BAU  = AllButOneChangesByScenarios(DataBase, 0, Years, ScenariosAndValues{:, res.BAUColumn}, 'MileStones', false);
+    pop_BAU = populationCal(FT_BAU);
+    [~, ~, ~, WaterFromFood_BAU] = FullScenario(DataBase, FT_BAU, Years, pop_BAU, 1, 0);
     
     %% 3. Main Calculation Loop
     for i = 1:length(RelScenIndices)
         Idx = RelScenIndices(i);
         scenName = RowNames{Idx}; 
         OrigVal = ScenariosAndValues{Idx, Col};
-        if ~isfield(SR, 'OrigParamValue') || ~isa(SR.OrigParamValue, 'containers.Map')
-            SR.OrigParamValue = containers.Map();
-        end
         SR.OrigParamValue(scenName) = OrigVal;
-        Offsets = [0, Dev, -Dev];
+
+        % ערכי המנוף בשלוש ההרצות: As-Is, הגדלה יחסית, הקטנה יחסית
+        PlusVal  = OrigVal * (1 + Dev);
+        MinusVal = OrigVal * (1 - Dev);
+        if OrigVal > 0 && OrigVal <= 1 && PlusVal > 1
+            % מנוף שהוא שיעור ונמצא בגבול העליון: בודקים בירידה במקום בעלייה
+            PlusVal = MinusVal;
+            fprintf('  %s: value %.3f is at the upper bound - tested with -%g%%\n', scenName, OrigVal, Dev*100);
+        end
+        NewVals = [OrigVal, PlusVal, MinusVal];
+
+        if OrigVal ~= 0
+            SR.RelChangePct(scenName) = (PlusVal - OrigVal) / OrigVal * 100; % השינוי היחסי בפועל (עם סימן)
+        else
+            SR.RelChangePct(scenName) = NaN; % לא ניתן לחשב שינוי יחסי לערך 0
+            warning('Sensitivity: %s equals 0 in column %d - relative elasticity is undefined (NaN).', scenName, Col);
+        end
+
         TmpResultsAllYears = zeros(3, 3, Years); 
         TmpTables = cell(1, 3);    
         
         for v = 1:3
             CurrentScenarios = ScenariosAndValues;
-            current_offset = Offsets(v);
-            CurrentScenarios{Idx, Col} = OrigVal + current_offset;
+            CurrentScenarios{Idx, Col} = NewVals(v);
+            delta = NewVals(v) - OrigVal;
             
+            % מנופי החשמל המתחדש והגז משלימים זה את זה
             if Idx == res.EnergyIdx(1)
-                CurrentScenarios{res.EnergyIdx(2), Col} = E2_orig - current_offset;
+                CurrentScenarios{res.EnergyIdx(2), Col} = E2_orig - delta;
             elseif Idx == res.EnergyIdx(2)
-                CurrentScenarios{res.EnergyIdx(1), Col} = E1_orig - current_offset;
+                CurrentScenarios{res.EnergyIdx(1), Col} = E1_orig - delta;
             end
             
             [FT] = AllButOneChangesByScenarios(DataBase, 0, Years, CurrentScenarios{:, Col}, 'MileStones', false);
             [pop] = populationCal(FT);
-            [Emissions, Consump, Res, WaterFood, ~] = FullScenario(DataBase, FT, Years, pop, 2, 0);
+            % מצב 1 + המים מהמזון של מצב קיים = בדיוק כמו הרצת התרחיש המתקדם ב-runningSteps
+            [Emissions, Consump, Res, WaterFood, ~] = FullScenario(DataBase, FT, Years, pop, 1, 0, WaterFromFood_BAU);
             TotalEmTable = CalcUpDownStream(Emissions);
             TmpTables{v} = TotalEmTable;
             [AreaSum, ~, WaterSum] = CalcTotalResources(Res, Consump, WaterFood);
@@ -81,26 +115,16 @@ function SR = runSensitivityAnalysis_All_Years(DataBase, ScenariosAndValues, Yea
             SR.WaterByScenario{t}.(scenName)    = TmpResultsAllYears(:, 3, t);
         end
         
-        % שמירת טבלאות ההפרשים (Delta) תוך התאמה לפרמטר הספציפי
-        if Idx == 1
-            normalization_factor = (Dev * 100); 
-            
-            DiffMat1 = (TmpTables{2}{:, :} - TmpTables{1}{:, :}) / normalization_factor;
-            SR.DeltaTables{1, Idx} = TmpTables{1};
-            SR.DeltaTables{1, Idx}{:, :} = DiffMat1;
-            
-            DiffMat2 = (TmpTables{1}{:, :} - TmpTables{3}{:, :}) / normalization_factor;
-            SR.DeltaTables{2, Idx} = TmpTables{1};
-            SR.DeltaTables{2, Idx}{:, :} = DiffMat2;
-        else
-            SR.DeltaTables{1, Idx} = TmpTables{2} - TmpTables{1};
-            SR.DeltaTables{2, Idx} = TmpTables{1} - TmpTables{3};
-        end
+        % טבלאות ההפרשים (Delta)
+        SR.DeltaTables{1, Idx} = TmpTables{2} - TmpTables{1};
+        SR.DeltaTables{2, Idx} = TmpTables{1} - TmpTables{3};
     end
     
     SR.RelevantScenarioNames = RelNames;
     SR.DeviationUsed = Dev;
     SR.BaseColumnUsed = Col;
+    SR.StepType = 'relative';   % סימון שההרצה נעשתה עם שינוי יחסי
+    SR.ReferenceMode = 1;      % סימון שנקודת הייחוס זהה לתרחיש המתקדם
 end
 
 

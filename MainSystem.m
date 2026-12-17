@@ -16,6 +16,7 @@ cities = {
     "Sakhnin" , "Data\Sakhnin.xlsx"  , "Scenarios_Sakhnin.xlsx"        
     };
 
+
 % 1. טעינה חד-פעמית לזיכרון (RAM) - זה מהיר מאוד
 if exist('AllCities.mat', 'file')
     fprintf('Loading AllCities.mat into memory...\n');
